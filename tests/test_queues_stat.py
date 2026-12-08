@@ -199,3 +199,73 @@ class TestQueueCounters(TestCase):
         self.assertEqual(value0.type_, ValueType.COUNTER_64)
         self.assertEqual(str(value0.name), str(expected_oid))
         self.assertEqual(value0.data, 1)
+<<<<<<< HEAD
+=======
+
+    # Ethernet4 (ifIndex 5) has unicast VOQs 1 and 3 in tests/mock_tables, beside a VOQ
+    # for switch 2's Ethernet4 and one for the CPU port, which are not its own, a
+    # multicast VOQ 5, and a unicast VOQ 9 at one of its multicast queue indexes.
+    def test_getQueueCountersAddsVoqDrops(self):
+        expected = {
+            (5, 2, 2, 5): 3 + 153605928,  # egress queue 1 plus VOQ 1
+            (5, 2, 2, 6): 78646235136,
+            (5, 2, 4, 5): 3 + 10,  # egress queue 3 plus VOQ 3
+            (5, 2, 4, 6): 5120,
+            (5, 2, 1, 5): 3,  # queue 0 has no VOQ
+            (5, 2, 2, 1): 1,  # sent packets come from the egress queue only
+            (5, 2, 2, 7): 3,  # multicast queue 9 gets no VOQ drops
+            (5, 2, 2, 8): 0,
+            (5, 2, 6, 5): 3,  # a multicast VOQ adds nothing
+            (9, 2, 2, 5): 3,  # Ethernet8 has no VOQs
+        }
+        for sub_id, value in expected.items():
+            oid = ObjectIdentifier(8, 0, 0, 0, (1, 3, 6, 1, 4, 1, 9, 9, 580, 1, 5, 5, 1, 4) + sub_id)
+            get_pdu = GetPDU(
+                header=PDUHeader(1, PduTypes.GET, 16, 0, 42, 0, 0, 0),
+                oids=[oid]
+            )
+            value0 = get_pdu.make_response(self.lut).values[0]
+            self.assertEqual(value0.type_, ValueType.COUNTER_64)
+            self.assertEqual(str(value0.name), str(oid))
+            self.assertEqual(value0.data, value, sub_id)
+
+    def get_queue_counter(self, sub_id):
+        oid = ObjectIdentifier(8, 0, 0, 0, (1, 3, 6, 1, 4, 1, 9, 9, 580, 1, 5, 5, 1, 4) + sub_id)
+        get_pdu = GetPDU(
+            header=PDUHeader(1, PduTypes.GET, 16, 0, 42, 0, 0, 0),
+            oids=[oid]
+        )
+        return get_pdu.make_response(self.lut).values[0]
+
+    # The port's BUFFER_MAX_PARAM_TABLE row disappears while the port is still in the
+    # cached port list, which is only reloaded by reinit_data().
+    def test_getQueueCountersSkipsRemovedPort(self):
+        updater = ciscoSwitchQosMIB.csqIfQosGroupStatsTable.queue_updater
+        state_db = updater.db_conn[0].get_redis_client(mibs.STATE_DB)
+        removed_port_row = mibs.buffer_max_parm_table('Ethernet4')
+        max_queues = state_db.hget(removed_port_row, 'max_queues')
+        self.assertIsNotNone(max_queues)
+
+        # update_stats() walks ports in COUNTERS_PORT_NAME_MAP order: Ethernet8, Ethernet0,
+        # Ethernet4, then Ethernet32, Ethernet16, Ethernet24, Ethernet78.
+        served_before = [sub_id for sub_id in updater.mib_oid_list if sub_id[0] != 5]
+        self.assertEqual([33, 17, 25, 79],
+                         [i for i in updater.oid_name_map if i in updater.port_queue_list_map][3:])
+
+        state_db.delete(removed_port_row)
+        try:
+            updater.update_data()
+
+            # Ethernet4 (ifIndex 5) is gone; every other port, including those walked after it, is still served
+            self.assertEqual(self.get_queue_counter((5, 2, 1, 1)).type_, ValueType.NO_SUCH_INSTANCE)
+            self.assertFalse([sub_id for sub_id in updater.mib_oid_list if sub_id[0] == 5])
+            self.assertEqual(updater.mib_oid_list, served_before)
+            self.assertEqual(self.get_queue_counter((1, 2, 1, 1)).data, 1)
+            self.assertEqual(self.get_queue_counter((9, 2, 2, 5)).data, 3)
+            self.assertEqual(self.get_queue_counter((17, 2, 1, 5)).data, 3)
+        finally:
+            state_db.hset(removed_port_row, 'max_queues', max_queues)
+            updater.update_data()
+
+        self.assertEqual(self.get_queue_counter((5, 2, 1, 1)).data, 1)
+>>>>>>> ff2a6e2 (NOS-24263: [ciscoSwitchQosMIB] Skip a removed port instead of failing the queue counter update (#165))
