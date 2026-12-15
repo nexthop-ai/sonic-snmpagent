@@ -199,3 +199,43 @@ class TestQueueCounters(TestCase):
         self.assertEqual(value0.type_, ValueType.COUNTER_64)
         self.assertEqual(str(value0.name), str(expected_oid))
         self.assertEqual(value0.data, 1)
+
+    def get_queue_counter(self, sub_id):
+        oid = ObjectIdentifier(8, 0, 0, 0, (1, 3, 6, 1, 4, 1, 9, 9, 580, 1, 5, 5, 1, 4) + sub_id)
+        get_pdu = GetPDU(
+            header=PDUHeader(1, PduTypes.GET, 16, 0, 42, 0, 0, 0),
+            oids=[oid]
+        )
+        return get_pdu.make_response(self.lut).values[0]
+
+    # The port's BUFFER_MAX_PARAM_TABLE row disappears while the port is still in the
+    # cached port list, which is only reloaded by reinit_data().
+    def test_getQueueCountersSkipsRemovedPort(self):
+        updater = ciscoSwitchQosMIB.csqIfQosGroupStatsTable.queue_updater
+        state_db = updater.db_conn[0].get_redis_client(mibs.STATE_DB)
+        removed_port_row = mibs.buffer_max_parm_table('Ethernet4')
+        max_queues = state_db.hget(removed_port_row, 'max_queues')
+        self.assertIsNotNone(max_queues)
+
+        # update_stats() walks ports in COUNTERS_PORT_NAME_MAP order: Ethernet8, Ethernet0,
+        # Ethernet4, then Ethernet32, Ethernet16, Ethernet24, Ethernet78.
+        served_before = [sub_id for sub_id in updater.mib_oid_list if sub_id[0] != 5]
+        self.assertEqual([33, 17, 25, 79],
+                         [i for i in updater.oid_name_map if i in updater.port_queue_list_map][3:])
+
+        state_db.delete(removed_port_row)
+        try:
+            updater.update_data()
+
+            # Ethernet4 (ifIndex 5) is gone; every other port, including those walked after it, is still served
+            self.assertEqual(self.get_queue_counter((5, 2, 1, 1)).type_, ValueType.NO_SUCH_INSTANCE)
+            self.assertFalse([sub_id for sub_id in updater.mib_oid_list if sub_id[0] == 5])
+            self.assertEqual(updater.mib_oid_list, served_before)
+            self.assertEqual(self.get_queue_counter((1, 2, 1, 1)).data, 1)
+            self.assertEqual(self.get_queue_counter((9, 2, 2, 5)).data, 3)
+            self.assertEqual(self.get_queue_counter((17, 2, 1, 5)).data, 3)
+        finally:
+            state_db.hset(removed_port_row, 'max_queues', max_queues)
+            updater.update_data()
+
+        self.assertEqual(self.get_queue_counter((5, 2, 1, 1)).data, 1)

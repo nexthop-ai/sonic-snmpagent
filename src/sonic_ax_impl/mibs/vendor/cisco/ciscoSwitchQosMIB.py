@@ -144,7 +144,10 @@ class QueueStatUpdater(MIBUpdater):
             # If there are fewer unicast queues than half of max queues, we use the old assumption of second half mcast
             # To simulate vendor OID, we wrap queues by max priority groups
             port_max_queues = Namespace.dbs_get_all(self.db_conn, mibs.STATE_DB,
-                                                    mibs.buffer_max_parm_table(self.oid_name_map[if_index]))['max_queues']
+                                                    mibs.buffer_max_parm_table(self.oid_name_map[if_index])).get('max_queues')
+            if port_max_queues is None:
+                # A port with no max_queues was removed after the last reinit_data().
+                continue
             max_queues_half = math.ceil(int(port_max_queues) / 2)
             if pq_count < max_queues_half:
                 pq_count = max_queues_half
